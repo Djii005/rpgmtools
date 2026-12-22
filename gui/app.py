@@ -3,12 +3,20 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from core.detector import GameInfo, detect_game, list_save_files
 from core.game_data import GameDatabase, load_database
-from core.injector import get_injection_status, inject_cheat_plugin, uninstall_cheat_plugin
+from core.injector import (
+    get_ctrlskip_status,
+    get_injection_status,
+    inject_cheat_plugin,
+    inject_ctrlskip_plugin,
+    uninstall_cheat_plugin,
+    uninstall_ctrlskip_plugin,
+)
 from core.save_codec import load_save_file, save_save_file
 from core.save_editor import (
     get_actor_list,
@@ -25,6 +33,60 @@ from core.save_editor import (
 )
 
 CONFIG_PATH = Path.home() / ".rpgmtools.json"
+
+
+class _HoverTooltip:
+    def __init__(self, widget: tk.Widget, text: str) -> None:
+        self._widget = widget
+        self._text = text
+        self._tip: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _show(self, _event: tk.Event | None = None) -> None:
+        if self._tip is not None:
+            return
+        tip = tk.Toplevel(self._widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_attributes("-topmost", True)
+        tip.configure(bg="#18181b", highlightthickness=1, highlightbackground="#3f3f46")
+
+        label = tk.Label(
+            tip,
+            text=self._text,
+            justify="left",
+            bg="#18181b",
+            fg="#e4e4e7",
+            font=("Segoe UI", 10),
+            padx=12,
+            pady=10,
+        )
+        label.pack()
+
+        tip.update_idletasks()
+        x = self._widget.winfo_rootx() + self._widget.winfo_width() + 8
+        y = self._widget.winfo_rooty()
+        sw = tip.winfo_screenwidth()
+        sh = tip.winfo_screenheight()
+        tw = tip.winfo_reqwidth()
+        th = tip.winfo_reqheight()
+        if x + tw > sw - 12:
+            x = max(12, self._widget.winfo_rootx() - tw - 8)
+        if y + th > sh - 12:
+            y = max(12, sh - th - 12)
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def _hide(self, _event: tk.Event | None = None) -> None:
+        if self._tip is not None:
+            tip = self._tip
+            self._tip = None
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
 
 
 class RpgmToolsApp(ctk.CTk):
@@ -120,73 +182,33 @@ class RpgmToolsApp(ctk.CTk):
     # ------------------------------------------------------------------
     def _build_injector_tab(self) -> None:
         container = ctk.CTkFrame(self.tab_injector, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=12, pady=12)
+        container.pack(fill="both", expand=True, padx=10, pady=8)
 
-        left = ctk.CTkFrame(container)
-        left.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        main_card = ctk.CTkFrame(container)
+        main_card.pack(fill="x", pady=(0, 8))
 
-        ctk.CTkLabel(left, text="RPGM Tools Live Overlay Injector", font=ctk.CTkFont(size=16, weight="bold")).pack(
-            anchor="w", padx=16, pady=(14, 4)
-        )
+        title_row = ctk.CTkFrame(main_card, fg_color="transparent")
+        title_row.pack(fill="x", padx=16, pady=(12, 2))
+
         ctk.CTkLabel(
-            left,
-            text="Injects a universal non-destructive cheat menu directly into any RPG Maker MV or MZ game.\n"
-                 "Backs up plugins.js / index.html automatically and can be cleanly uninstalled anytime.",
-            justify="left",
-            text_color="#a1a1aa",
-        ).pack(anchor="w", padx=16, pady=(0, 12))
+            title_row, text="RPGM Tools Live Overlay Injector", font=ctk.CTkFont(size=16, weight="bold")
+        ).pack(side="left")
 
-        self.inj_status_label = ctk.CTkLabel(
-            left, text="Status: Waiting for game...", font=ctk.CTkFont(size=13, weight="bold")
+        info_badge = ctk.CTkLabel(
+            title_row,
+            text="ⓘ",
+            width=26,
+            height=26,
+            corner_radius=13,
+            fg_color="#27272a",
+            text_color="#e4e4e7",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            cursor="hand2",
         )
-        self.inj_status_label.pack(anchor="w", padx=16, pady=(4, 12))
+        info_badge.pack(side="left", padx=(8, 0))
 
-        opts = ctk.CTkFrame(left)
-        opts.pack(fill="x", padx=16, pady=6)
-
-        ctk.CTkLabel(opts, text="Toggle Hotkey:").grid(row=0, column=0, padx=12, pady=10, sticky="w")
-        self.hotkey_var = ctk.StringVar(value="F9")
-        ctk.CTkOptionMenu(opts, variable=self.hotkey_var, values=["F9", "F8", "F10", "F11", "Home", "Insert"]).grid(
-            row=0, column=1, padx=8, pady=10, sticky="w"
-        )
-
-        ctk.CTkLabel(opts, text="Injection Mode:").grid(row=1, column=0, padx=12, pady=10, sticky="w")
-        self.mode_var = ctk.StringVar(value="auto")
-        ctk.CTkOptionMenu(opts, variable=self.mode_var, values=["auto", "plugins", "html"]).grid(
-            row=1, column=1, padx=8, pady=10, sticky="w"
-        )
-
-        self.float_btn_var = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(opts, text="Show floating RPGM Tools corner button", variable=self.float_btn_var).grid(
-            row=2, column=0, columnspan=2, padx=12, pady=10, sticky="w"
-        )
-
-        btns = ctk.CTkFrame(left, fg_color="transparent")
-        btns.pack(fill="x", padx=16, pady=14)
-
-        self.inject_btn = ctk.CTkButton(
-            btns, text="Inject / Update Cheat Menu", height=38, command=self._on_inject
-        )
-        self.inject_btn.pack(side="left", padx=(0, 8))
-
-        self.uninstall_btn = ctk.CTkButton(
-            btns, text="Uninstall Cheat", height=38, fg_color="#991b1b", hover_color="#7f1d1d", command=self._on_uninstall
-        )
-        self.uninstall_btn.pack(side="left", padx=8)
-
-        self.launch_btn = ctk.CTkButton(
-            btns, text="Launch Game", height=38, fg_color="#15803d", hover_color="#166534", command=self._on_launch_game
-        )
-        self.launch_btn.pack(side="left", padx=8)
-
-        right = ctk.CTkFrame(container, width=320)
-        right.pack(side="right", fill="y", padx=(8, 0))
-        right.pack_propagate(False)
-
-        ctk.CTkLabel(right, text="Included Live Cheats", font=ctk.CTkFont(size=14, weight="bold")).pack(
-            anchor="w", padx=14, pady=(14, 8)
-        )
         features = (
+            "Included Live Cheats\n\n"
             "Combat:\n"
             "• God Mode (No Damage / No Death)\n"
             "• 1-Hit Kill Enemies\n"
@@ -205,7 +227,87 @@ class RpgmToolsApp(ctk.CTk):
             "• Live Switches, Variables & Common Events\n"
             "• Built-in JS Eval Console"
         )
-        ctk.CTkLabel(right, text=features, justify="left", text_color="#d4d4d8").pack(anchor="w", padx=14, pady=4)
+        _HoverTooltip(info_badge, features)
+
+        ctk.CTkLabel(
+            main_card,
+            text="Universal non-destructive cheat menu for RPG Maker MV & MZ. Auto-backs up plugins.js / index.html.",
+            justify="left",
+            wraplength=780,
+            text_color="#a1a1aa",
+        ).pack(anchor="w", padx=16, pady=(0, 6))
+
+        self.inj_status_label = ctk.CTkLabel(
+            main_card, text="Status: Waiting for game...", font=ctk.CTkFont(size=13, weight="bold")
+        )
+        self.inj_status_label.pack(anchor="w", padx=16, pady=(0, 6))
+
+        opts = ctk.CTkFrame(main_card)
+        opts.pack(fill="x", padx=16, pady=4)
+
+        ctk.CTkLabel(opts, text="Toggle Hotkey:").grid(row=0, column=0, padx=12, pady=6, sticky="w")
+        self.hotkey_var = ctk.StringVar(value="F9")
+        ctk.CTkOptionMenu(opts, variable=self.hotkey_var, values=["F9", "F8", "F10", "F11", "Home", "Insert"]).grid(
+            row=0, column=1, padx=8, pady=6, sticky="w"
+        )
+
+        ctk.CTkLabel(opts, text="Injection Mode:").grid(row=0, column=2, padx=(24, 12), pady=6, sticky="w")
+        self.mode_var = ctk.StringVar(value="auto")
+        ctk.CTkOptionMenu(opts, variable=self.mode_var, values=["auto", "plugins", "html"]).grid(
+            row=0, column=3, padx=8, pady=6, sticky="w"
+        )
+
+        self.float_btn_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(opts, text="Show floating RPGM Tools corner button", variable=self.float_btn_var).grid(
+            row=1, column=0, columnspan=4, padx=12, pady=(2, 6), sticky="w"
+        )
+
+        btns = ctk.CTkFrame(main_card, fg_color="transparent")
+        btns.pack(fill="x", padx=16, pady=(8, 10))
+
+        self.inject_btn = ctk.CTkButton(
+            btns, text="Inject / Update Cheat Menu", height=36, command=self._on_inject
+        )
+        self.inject_btn.pack(side="left", padx=(0, 8))
+
+        self.uninstall_btn = ctk.CTkButton(
+            btns, text="Uninstall Cheat", height=36, fg_color="#991b1b", hover_color="#7f1d1d", command=self._on_uninstall
+        )
+        self.uninstall_btn.pack(side="left", padx=8)
+
+        self.launch_btn = ctk.CTkButton(
+            btns, text="Launch Game", height=36, fg_color="#15803d", hover_color="#166534", command=self._on_launch_game
+        )
+        self.launch_btn.pack(side="left", padx=8)
+
+        skip_card = ctk.CTkFrame(container)
+        skip_card.pack(fill="x")
+
+        ctk.CTkLabel(skip_card, text="Ctrl Dialogue Skip Injector", font=ctk.CTkFont(size=14, weight="bold")).pack(
+            anchor="w", padx=16, pady=(12, 2)
+        )
+        ctk.CTkLabel(
+            skip_card,
+            text="Hold Ctrl to skip dialogue, message waits, and scrolling text. Stops at choices and input prompts.",
+            justify="left",
+            wraplength=780,
+            text_color="#a1a1aa",
+        ).pack(anchor="w", padx=16, pady=(0, 4))
+
+        self.ctrlskip_status_label = ctk.CTkLabel(
+            skip_card, text="Status: Waiting for game...", font=ctk.CTkFont(size=12, weight="bold")
+        )
+        self.ctrlskip_status_label.pack(anchor="w", padx=16, pady=(0, 6))
+
+        skip_btns = ctk.CTkFrame(skip_card, fg_color="transparent")
+        skip_btns.pack(fill="x", padx=16, pady=(0, 10))
+
+        ctk.CTkButton(
+            skip_btns, text="Inject Ctrl Skip", height=34, command=self._on_inject_ctrlskip
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            skip_btns, text="Uninstall Ctrl Skip", height=34, fg_color="#991b1b", hover_color="#7f1d1d", command=self._on_uninstall_ctrlskip
+        ).pack(side="left", padx=8)
 
     # ------------------------------------------------------------------
     # Tab 2: Save File Editor
@@ -402,6 +504,13 @@ class RpgmToolsApp(ctk.CTk):
         else:
             self.inj_status_label.configure(text="Status: Not Installed", text_color="#facc15")
 
+        skip_st = get_ctrlskip_status(self.game)
+        if skip_st.is_installed:
+            via = "plugins.js" if skip_st.via_plugins_js else "index.html"
+            self.ctrlskip_status_label.configure(text=f"Status: INSTALLED (via {via})", text_color="#4ade80")
+        else:
+            self.ctrlskip_status_label.configure(text="Status: Not Installed", text_color="#facc15")
+
     def _on_inject(self) -> None:
         if not self.game:
             messagebox.showwarning("No Game", "Load an RPG Maker MV or MZ game folder first.")
@@ -423,6 +532,27 @@ class RpgmToolsApp(ctk.CTk):
             return
         try:
             msg = uninstall_cheat_plugin(self.game)
+            self._refresh_injection_status()
+            messagebox.showinfo("Uninstalled", msg)
+        except Exception as exc:
+            messagebox.showerror("Uninstall Failed", str(exc))
+
+    def _on_inject_ctrlskip(self) -> None:
+        if not self.game:
+            messagebox.showwarning("No Game", "Load an RPG Maker MV or MZ game folder first.")
+            return
+        try:
+            msg = inject_ctrlskip_plugin(self.game, mode=self.mode_var.get())
+            self._refresh_injection_status()
+            messagebox.showinfo("Injected", msg)
+        except Exception as exc:
+            messagebox.showerror("Injection Failed", str(exc))
+
+    def _on_uninstall_ctrlskip(self) -> None:
+        if not self.game:
+            return
+        try:
+            msg = uninstall_ctrlskip_plugin(self.game)
             self._refresh_injection_status()
             messagebox.showinfo("Uninstalled", msg)
         except Exception as exc:

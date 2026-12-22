@@ -10,7 +10,14 @@ import pytest
 
 from core.detector import detect_game, list_save_files
 from core.game_data import load_database
-from core.injector import get_injection_status, inject_cheat_plugin, uninstall_cheat_plugin
+from core.injector import (
+    get_ctrlskip_status,
+    get_injection_status,
+    inject_cheat_plugin,
+    inject_ctrlskip_plugin,
+    uninstall_cheat_plugin,
+    uninstall_ctrlskip_plugin,
+)
 from core.save_codec import compress_to_base64, decompress_from_base64, load_save_file, save_save_file
 from core.save_editor import (
     get_gold,
@@ -142,6 +149,38 @@ def test_injector_plugins_and_html_fallback(tmp_path: Path):
 
     uninstall_cheat_plugin(game)
     assert not get_injection_status(game).is_installed
+
+
+def test_ctrlskip_injector_isolated_from_cheat_plugin(tmp_path: Path):
+    mz_root = _make_fake_game(tmp_path / "mz_ctrlskip", "MZ")
+    game = detect_game(mz_root)
+
+    inject_cheat_plugin(game, hotkey="F9", mode="plugins")
+    inject_ctrlskip_plugin(game, mode="plugins")
+    assert get_injection_status(game).is_installed
+    assert get_ctrlskip_status(game).is_installed
+    assert (game.plugins_dir / "ctrlskip.js").exists()
+
+    # Re-injecting stays idempotent
+    inject_ctrlskip_plugin(game, mode="plugins")
+    plugins_txt = game.plugins_js.read_text(encoding="utf-8")
+    assert plugins_txt.count('"ctrlskip"') == 1
+    assert plugins_txt.count('"rpgmtools"') == 1
+
+    uninstall_ctrlskip_plugin(game)
+    assert not get_ctrlskip_status(game).is_installed
+    assert get_injection_status(game).is_installed
+
+    # HTML fallback mode works without touching cheat plugin HTML/plugins.js
+    inject_ctrlskip_plugin(game, mode="html")
+    assert get_ctrlskip_status(game).via_index_html
+    html = game.index_html.read_text(encoding="utf-8")
+    assert "ctrlskip.js" in html
+    assert "__RPGMTOOLS_CONFIG__" not in html
+
+    uninstall_ctrlskip_plugin(game)
+    assert not get_ctrlskip_status(game).is_installed
+    assert get_injection_status(game).is_installed
 
 
 def test_save_editor_mutations(tmp_path: Path):

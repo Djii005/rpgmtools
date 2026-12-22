@@ -84,6 +84,25 @@
         return typeof $gameParty !== "undefined" && $gameParty && typeof $dataSystem !== "undefined" && $dataSystem;
     }
 
+    function isInsideRoot(target) {
+        return !!(target && target.closest && target.closest("#rpgmtools-root"));
+    }
+
+    function clearGameInput() {
+        if (typeof Input !== "undefined" && Input.clear) Input.clear();
+        if (typeof TouchInput !== "undefined" && TouchInput.clear) TouchInput.clear();
+        if (typeof $gameTemp !== "undefined" && $gameTemp && $gameTemp.clearDestination) {
+            $gameTemp.clearDestination();
+        }
+    }
+
+    var BLOCKED_UI_EVENTS = [
+        "keydown", "keyup", "keypress",
+        "mousedown", "mouseup", "mousemove", "click", "dblclick", "auxclick", "contextmenu", "wheel",
+        "pointerdown", "pointerup", "pointermove",
+        "touchstart", "touchmove", "touchend", "touchcancel"
+    ];
+
     // -------------------------------------------------------------------------
     // Engine Hooks (MV & MZ compatible)
     // -------------------------------------------------------------------------
@@ -92,14 +111,34 @@
         window.__RPGMTOOLS_HOOKED__ = true;
 
         // Input isolation when overlay is open
-        if (typeof Input !== "undefined" && Input._onKeyDown) {
-            var _Input_onKeyDown = Input._onKeyDown;
-            Input._onKeyDown = function (event) {
-                if (STATE.open && !isHotkeyEvent(event)) {
-                    return;
-                }
-                _Input_onKeyDown.call(this, event);
-            };
+        if (typeof Input !== "undefined") {
+            if (Input._onKeyDown) {
+                var _Input_onKeyDown = Input._onKeyDown;
+                Input._onKeyDown = function (event) {
+                    if (STATE.open && !isHotkeyEvent(event)) {
+                        return;
+                    }
+                    _Input_onKeyDown.call(this, event);
+                };
+            }
+            if (Input._onKeyUp) {
+                var _Input_onKeyUp = Input._onKeyUp;
+                Input._onKeyUp = function (event) {
+                    if (STATE.open) {
+                        return;
+                    }
+                    _Input_onKeyUp.call(this, event);
+                };
+            }
+            if (Input._shouldPreventDefault) {
+                var _Input_shouldPreventDefault = Input._shouldPreventDefault;
+                Input._shouldPreventDefault = function (keyCode) {
+                    if (STATE.open) {
+                        return false;
+                    }
+                    return _Input_shouldPreventDefault.call(this, keyCode);
+                };
+            }
         }
 
         if (typeof TouchInput !== "undefined") {
@@ -107,17 +146,34 @@
                 if (!TouchInput[fnName]) return;
                 var orig = TouchInput[fnName];
                 TouchInput[fnName] = function (event) {
-                    if (STATE.open) return;
-                    if (event && event.target && event.target.closest && event.target.closest("#rpgmtools-root")) {
+                    if (STATE.open || isInsideRoot(event && event.target)) {
                         return;
                     }
                     orig.call(this, event);
                 };
             };
-            blockTouch("_onMouseDown");
-            blockTouch("_onMouseMove");
-            blockTouch("_onTouchStart");
-            blockTouch("_onWheel");
+            [
+                "_onMouseDown", "_onMouseMove", "_onMouseUp", "_onWheel",
+                "_onTouchStart", "_onTouchMove", "_onTouchEnd", "_onTouchCancel",
+                "_onPointerDown", "_onPointerMove", "_onPointerUp",
+                "_onLeftButtonDown", "_onRightButtonDown", "_onMiddleButtonDown"
+            ].forEach(blockTouch);
+        }
+
+        if (typeof Game_Temp !== "undefined" && Game_Temp.prototype && Game_Temp.prototype.setDestination) {
+            var _setDestination = Game_Temp.prototype.setDestination;
+            Game_Temp.prototype.setDestination = function (x, y) {
+                if (STATE.open) return;
+                _setDestination.call(this, x, y);
+            };
+        }
+
+        if (typeof Scene_Map !== "undefined" && Scene_Map.prototype && Scene_Map.prototype.processMapTouch) {
+            var _processMapTouch = Scene_Map.prototype.processMapTouch;
+            Scene_Map.prototype.processMapTouch = function () {
+                if (STATE.open) return;
+                _processMapTouch.call(this);
+            };
         }
 
         // Combat hooks
@@ -604,6 +660,7 @@
         if (backdropEl) {
             backdropEl.classList.toggle("open", STATE.open);
         }
+        clearGameInput();
         if (STATE.open) {
             renderContent();
         }
@@ -644,6 +701,14 @@
             '</div>';
 
         document.body.appendChild(rootEl);
+
+        // Stop events inside the overlay from bubbling to RPG Maker's document listeners
+        // without calling preventDefault, so Backspace/arrows/clicks/scroll work natively.
+        BLOCKED_UI_EVENTS.forEach(function (evName) {
+            rootEl.addEventListener(evName, function (e) {
+                e.stopPropagation();
+            });
+        });
 
         backdropEl = document.getElementById("rpgmtools-backdrop");
         contentEl = document.getElementById("rt-content");
@@ -854,8 +919,19 @@
             e.preventDefault();
             e.stopPropagation();
             setOpen(false);
+        } else if (STATE.open && !isInsideRoot(e.target)) {
+            e.stopPropagation();
         }
     }, true);
+
+    BLOCKED_UI_EVENTS.forEach(function (evName) {
+        if (evName === "keydown") return;
+        window.addEventListener(evName, function (e) {
+            if (STATE.open && !isInsideRoot(e.target)) {
+                e.stopPropagation();
+            }
+        }, true);
+    });
 
     function bootstrap() {
         installHooks();

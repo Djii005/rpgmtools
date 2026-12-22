@@ -6,10 +6,17 @@ import shutil
 
 from core.detector import GameInfo
 
+PAYLOAD_DIR = Path(__file__).resolve().parent.parent / "payload"
+
 PLUGIN_NAME = "rpgmtools"
-PAYLOAD_PATH = Path(__file__).resolve().parent.parent / "payload" / "rpgmtools.js"
+PAYLOAD_PATH = PAYLOAD_DIR / "rpgmtools.js"
 HTML_MARKER_START = "<!-- RPGMTOOLS_START -->"
 HTML_MARKER_END = "<!-- RPGMTOOLS_END -->"
+
+CTRLSKIP_PLUGIN_NAME = "ctrlskip"
+CTRLSKIP_PAYLOAD_PATH = PAYLOAD_DIR / "ctrlskip.js"
+CTRLSKIP_HTML_MARKER_START = "<!-- RPGMTOOLS_CTRLSKIP_START -->"
+CTRLSKIP_HTML_MARKER_END = "<!-- RPGMTOOLS_CTRLSKIP_END -->"
 
 
 @dataclass
@@ -36,21 +43,47 @@ def _parse_plugins_js(content: str) -> tuple[str, list[dict], str]:
     return prefix, plugins, suffix
 
 
-def get_injection_status(game: GameInfo) -> InjectionStatus:
+def _write_plugins_js(path: Path, prefix: str, plugins: list[dict], suffix: str) -> None:
+    formatted = json.dumps(plugins, indent=4, ensure_ascii=False)
+    new_content = f"{prefix}{formatted}{suffix}"
+    if not new_content.rstrip().endswith(";"):
+        new_content = new_content.rstrip() + ";\n"
+    path.write_text(new_content, encoding="utf-8")
+
+
+def _strip_html_block(html: str, marker_start: str, marker_end: str) -> str:
+    pattern = re.compile(
+        re.escape(marker_start) + r"[\s\S]*?" + re.escape(marker_end) + r"\r?\n?",
+        re.MULTILINE,
+    )
+    return pattern.sub("", html)
+
+
+def _remove_html_marker(index_html: Path, marker_start: str, marker_end: str) -> None:
+    if not index_html.exists():
+        return
+    html = index_html.read_text(encoding="utf-8-sig")
+    cleaned = _strip_html_block(html, marker_start, marker_end)
+    if cleaned != html:
+        index_html.write_text(cleaned, encoding="utf-8")
+
+
+def _get_plugin_status(game: GameInfo, plugin_name: str, html_marker_start: str) -> InjectionStatus:
     via_plugins = False
     if game.plugins_js.exists():
+        raw = game.plugins_js.read_text(encoding="utf-8-sig", errors="ignore")
         try:
-            _, plugins, _ = _parse_plugins_js(game.plugins_js.read_text(encoding="utf-8-sig"))
-            via_plugins = any(p.get("name") == PLUGIN_NAME and p.get("status") for p in plugins)
+            _, plugins, _ = _parse_plugins_js(raw)
+            via_plugins = any(p.get("name") == plugin_name and p.get("status") for p in plugins)
         except Exception:
-            via_plugins = PLUGIN_NAME in game.plugins_js.read_text(encoding="utf-8", errors="ignore")
+            via_plugins = plugin_name in raw
 
     via_html = False
     if game.index_html.exists():
         html = game.index_html.read_text(encoding="utf-8", errors="ignore")
-        via_html = HTML_MARKER_START in html
+        via_html = html_marker_start in html
 
-    plugin_exists = (game.plugins_dir / f"{PLUGIN_NAME}.js").exists()
+    plugin_exists = (game.plugins_dir / f"{plugin_name}.js").exists()
     has_backup = (
         game.plugins_js.with_suffix(".js.rpgmtools.bak").exists()
         or game.index_html.with_suffix(".html.rpgmtools.bak").exists()
@@ -64,22 +97,31 @@ def get_injection_status(game: GameInfo) -> InjectionStatus:
     )
 
 
-def inject_cheat_plugin(
+def _inject_plugin(
     game: GameInfo,
-    hotkey: str = "F9",
-    show_float_button: bool = True,
-    mode: str = "auto",  # "auto" | "plugins" | "html"
+    plugin_name: str,
+    payload_path: Path,
+    description: str,
+    parameters: dict[str, str],
+    html_marker_start: str,
+    html_marker_end: str,
+    config_global: str | None = None,
+    config_payload: dict | None = None,
+    mode: str = "auto",
+    detail: str = "",
 ) -> str:
-    if not PAYLOAD_PATH.exists():
-        raise FileNotFoundError(f"Payload missing: {PAYLOAD_PATH}")
+    if not payload_path.exists():
+        raise FileNotFoundError(f"Payload missing: {payload_path}")
 
     game.plugins_dir.mkdir(parents=True, exist_ok=True)
-    target_plugin = game.plugins_dir / f"{PLUGIN_NAME}.js"
-    shutil.copy2(PAYLOAD_PATH, target_plugin)
+    target_plugin = game.plugins_dir / f"{plugin_name}.js"
+    shutil.copy2(payload_path, target_plugin)
 
     use_html = mode == "html"
     if mode == "auto":
         use_html = not game.plugins_js.exists()
+
+    suffix_info = f" ({detail})" if detail else ""
 
     if not use_html:
         raw = game.plugins_js.read_text(encoding="utf-8-sig")
@@ -95,32 +137,22 @@ def inject_cheat_plugin(
             use_html = True
         else:
             entry = {
-                "name": PLUGIN_NAME,
+                "name": plugin_name,
                 "status": True,
-                "description": "RPGM Tools Universal In-Game Cheat Menu",
-                "parameters": {
-                    "hotkey": hotkey,
-                    "showFloatButton": "true" if show_float_button else "false",
-                },
+                "description": description,
+                "parameters": parameters,
             }
-            replaced = False
             for idx, item in enumerate(plugins):
-                if item.get("name") == PLUGIN_NAME:
+                if item.get("name") == plugin_name:
                     plugins[idx] = entry
-                    replaced = True
                     break
-            if not replaced:
+            else:
                 plugins.append(entry)
 
-            formatted = json.dumps(plugins, indent=4, ensure_ascii=False)
-            new_content = f"{prefix}{formatted}{suffix}"
-            if not new_content.rstrip().endswith(";"):
-                new_content = new_content.rstrip() + ";\n"
-            game.plugins_js.write_text(new_content, encoding="utf-8")
-            _remove_html_marker(game.index_html)
-            return f"Injected via plugins.js (Hotkey: {hotkey})"
+            _write_plugins_js(game.plugins_js, prefix, plugins, suffix)
+            _remove_html_marker(game.index_html, html_marker_start, html_marker_end)
+            return f"Injected {plugin_name} via plugins.js{suffix_info}"
 
-    # Fallback: inject directly into index.html
     if not game.index_html.exists():
         raise FileNotFoundError("Neither plugins.js nor index.html could be patched.")
 
@@ -129,14 +161,14 @@ def inject_cheat_plugin(
     if not bak_html.exists():
         bak_html.write_text(html, encoding="utf-8")
 
-    html = _strip_html_block(html)
-    cfg_json = json.dumps({"hotkey": hotkey, "showFloatButton": show_float_button})
-    snippet = (
-        f"{HTML_MARKER_START}\n"
-        f"<script>window.__RPGMTOOLS_CONFIG__ = {cfg_json};</script>\n"
-        f'<script type="text/javascript" src="js/plugins/{PLUGIN_NAME}.js"></script>\n'
-        f"{HTML_MARKER_END}"
-    )
+    html = _strip_html_block(html, html_marker_start, html_marker_end)
+    lines = [html_marker_start]
+    if config_global and config_payload is not None:
+        cfg_json = json.dumps(config_payload)
+        lines.append(f"<script>window.{config_global} = {cfg_json};</script>")
+    lines.append(f'<script type="text/javascript" src="js/plugins/{plugin_name}.js"></script>')
+    lines.append(html_marker_end)
+    snippet = "\n".join(lines)
 
     if "</body>" in html.lower():
         html = re.sub(r"</body>", f"{snippet}\n</body>", html, count=1, flags=re.IGNORECASE)
@@ -144,56 +176,101 @@ def inject_cheat_plugin(
         html = f"{html}\n{snippet}\n"
 
     game.index_html.write_text(html, encoding="utf-8")
-    return f"Injected via index.html fallback (Hotkey: {hotkey})"
+    return f"Injected {plugin_name} via index.html fallback{suffix_info}"
 
 
-def _strip_html_block(html: str) -> str:
-    pattern = re.compile(
-        re.escape(HTML_MARKER_START) + r"[\s\S]*?" + re.escape(HTML_MARKER_END) + r"\r?\n?",
-        re.MULTILINE,
-    )
-    return pattern.sub("", html)
-
-
-def _remove_html_marker(index_html: Path) -> None:
-    if not index_html.exists():
-        return
-    html = index_html.read_text(encoding="utf-8-sig")
-    cleaned = _strip_html_block(html)
-    if cleaned != html:
-        index_html.write_text(cleaned, encoding="utf-8")
-
-
-def uninstall_cheat_plugin(game: GameInfo) -> str:
+def _uninstall_plugin(
+    game: GameInfo,
+    plugin_name: str,
+    label: str,
+    html_marker_start: str,
+    html_marker_end: str,
+) -> str:
     removed_parts: list[str] = []
 
     if game.plugins_js.exists():
         raw = game.plugins_js.read_text(encoding="utf-8-sig")
         try:
             prefix, plugins, suffix = _parse_plugins_js(raw)
-            filtered = [p for p in plugins if p.get("name") != PLUGIN_NAME]
+            filtered = [p for p in plugins if p.get("name") != plugin_name]
             if len(filtered) != len(plugins):
-                formatted = json.dumps(filtered, indent=4, ensure_ascii=False)
-                new_content = f"{prefix}{formatted}{suffix}"
-                if not new_content.rstrip().endswith(";"):
-                    new_content = new_content.rstrip() + ";\n"
-                game.plugins_js.write_text(new_content, encoding="utf-8")
+                _write_plugins_js(game.plugins_js, prefix, filtered, suffix)
                 removed_parts.append("plugins.js")
         except Exception:
             pass
 
     if game.index_html.exists():
         html = game.index_html.read_text(encoding="utf-8-sig")
-        cleaned = _strip_html_block(html)
+        cleaned = _strip_html_block(html, html_marker_start, html_marker_end)
         if cleaned != html:
             game.index_html.write_text(cleaned, encoding="utf-8")
             removed_parts.append("index.html")
 
-    plugin_file = game.plugins_dir / f"{PLUGIN_NAME}.js"
+    plugin_file = game.plugins_dir / f"{plugin_name}.js"
     if plugin_file.exists():
         plugin_file.unlink()
-        removed_parts.append(f"{PLUGIN_NAME}.js")
+        removed_parts.append(f"{plugin_name}.js")
 
     if not removed_parts:
-        return "RPGM Tools was not installed."
-    return "Removed RPGM Tools from: " + ", ".join(removed_parts)
+        return f"{label} was not installed."
+    return f"Removed {label} from: " + ", ".join(removed_parts)
+
+
+def get_injection_status(game: GameInfo) -> InjectionStatus:
+    return _get_plugin_status(game, PLUGIN_NAME, HTML_MARKER_START)
+
+
+def inject_cheat_plugin(
+    game: GameInfo,
+    hotkey: str = "F9",
+    show_float_button: bool = True,
+    mode: str = "auto",  # "auto" | "plugins" | "html"
+) -> str:
+    return _inject_plugin(
+        game=game,
+        plugin_name=PLUGIN_NAME,
+        payload_path=PAYLOAD_PATH,
+        description="RPGM Tools Universal In-Game Cheat Menu",
+        parameters={
+            "hotkey": hotkey,
+            "showFloatButton": "true" if show_float_button else "false",
+        },
+        html_marker_start=HTML_MARKER_START,
+        html_marker_end=HTML_MARKER_END,
+        config_global="__RPGMTOOLS_CONFIG__",
+        config_payload={"hotkey": hotkey, "showFloatButton": show_float_button},
+        mode=mode,
+        detail=f"Hotkey: {hotkey}",
+    )
+
+
+def uninstall_cheat_plugin(game: GameInfo) -> str:
+    return _uninstall_plugin(game, PLUGIN_NAME, "RPGM Tools", HTML_MARKER_START, HTML_MARKER_END)
+
+
+def get_ctrlskip_status(game: GameInfo) -> InjectionStatus:
+    return _get_plugin_status(game, CTRLSKIP_PLUGIN_NAME, CTRLSKIP_HTML_MARKER_START)
+
+
+def inject_ctrlskip_plugin(game: GameInfo, mode: str = "auto") -> str:
+    return _inject_plugin(
+        game=game,
+        plugin_name=CTRLSKIP_PLUGIN_NAME,
+        payload_path=CTRLSKIP_PAYLOAD_PATH,
+        description="RPGM Tools Ctrl Dialogue Skip",
+        parameters={},
+        html_marker_start=CTRLSKIP_HTML_MARKER_START,
+        html_marker_end=CTRLSKIP_HTML_MARKER_END,
+        mode=mode,
+        detail="Hold Ctrl to skip dialogue",
+    )
+
+
+def uninstall_ctrlskip_plugin(game: GameInfo) -> str:
+    return _uninstall_plugin(
+        game,
+        CTRLSKIP_PLUGIN_NAME,
+        "Ctrl Dialogue Skip",
+        CTRLSKIP_HTML_MARKER_START,
+        CTRLSKIP_HTML_MARKER_END,
+    )
